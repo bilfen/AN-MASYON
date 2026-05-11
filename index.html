@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sihirli Animasyon Dünyası</title>
+    
+    <!-- React ve ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    
+    <!-- Babel (React kodunu tarayıcıda okumak için) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <style>
+        .custom-scrollbar::-webkit-scrollbar { height: 6px; width: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+        canvas { image-rendering: auto; touch-action: none; -webkit-tap-highlight-color: transparent; }
+        
+        /* Piksel Arka Plan Desenleri */
+        .pixel-grid {
+          background-size: 30px 30px;
+          background-image:
+            linear-gradient(to right, rgba(255, 255, 255, 0.15) 2px, transparent 2px),
+            linear-gradient(to bottom, rgba(255, 255, 255, 0.15) 2px, transparent 2px);
+        }
+        .pixel-grid-dark {
+          background-size: 20px 20px;
+          background-image:
+            linear-gradient(to right, rgba(0, 0, 0, 0.04) 2px, transparent 2px),
+            linear-gradient(to bottom, rgba(0, 0, 0, 0.04) 2px, transparent 2px);
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useRef, useEffect, useCallback } = React;
+
+        const COLORS = [
+          '#FF4757', '#2ED573', '#1E90FF', '#FFD700', 
+          '#FFA502', '#70A1FF', '#FF7F50', '#000000',
+          '#FFFFFF', '#8B4513', '#FF69B4', '#A4B0BE' 
+        ];
+
+        const STICKERS = ['⭐', '❤️', '🌞', '☁️', '🐱', '🐶', '🤖', '🚀', '🌈', '🍦', '🐠', '🐙', '🦀', '🐳'];
+
+        const LOGO_URL = "https://drive.google.com/thumbnail?id=1ON6jbJ9mJI3ACyo_xKbsPrpaCU74nTvl&sz=w800";
+        const FALLBACK_LOGO = "https://cdn-icons-png.flaticon.com/512/3659/3659898.png";
+        
+        const INTERNAL_SIZE = 1000;
+
+        const App = () => {
+          const [isStarted, setIsStarted] = useState(false); 
+          const [frames, setFrames] = useState([{ id: Date.now(), data: null, stickers: [] }]);
+          const [currentFrameIndex, setCurrentFrameIndex] = useState(0);
+          const [brushColor, setBrushColor] = useState('#FF4757');
+          const [brushSize, setBrushSize] = useState(15);
+          const [tool, setTool] = useState('pen'); 
+          const [activeSticker, setActiveSticker] = useState('🐠');
+          const [isPlaying, setIsPlaying] = useState(false);
+          const [fps, setFps] = useState(5);
+          const [history, setHistory] = useState([]);
+          const [showOnionSkin, setShowOnionSkin] = useState(true);
+          
+          const [selectedStickerId, setSelectedStickerId] = useState(null);
+
+          const containerRef = useRef(null);
+          const canvasRef = useRef(null);
+          const isDrawing = useRef(false);
+          const startPos = useRef({ x: 0, y: 0 });
+          const playTimeoutRef = useRef(null);
+          const drawingSnapshot = useRef(null);
+          const lastLoadedIndex = useRef(-1);
+
+          const interaction = useRef({
+            mode: null, id: null, startX: 0, startY: 0, startSize: 0, startRot: 0,
+            centerX: 0, centerY: 0, startDist: 0, startAngle: 0, offsetX: 0, offsetY: 0
+          });
+
+          const loadFrameData = useCallback((index, dataList) => {
+            const canvas = canvasRef.current;
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.clearRect(0, 0, INTERNAL_SIZE, INTERNAL_SIZE);
+
+            const frameData = dataList[index]?.data;
+            if (frameData) {
+              const img = new Image();
+              img.onload = () => {
+                ctx.drawImage(img, 0, 0);
+                lastLoadedIndex.current = index;
+              };
+              img.src = frameData;
+            } else {
+              lastLoadedIndex.current = index;
+            }
+          }, []);
+
+          useEffect(() => {
+            if (isStarted && canvasRef.current && lastLoadedIndex.current !== currentFrameIndex) {
+              loadFrameData(currentFrameIndex, frames);
+            }
+          }, [currentFrameIndex, isStarted, loadFrameData, frames]);
+
+          const getPos = (e) => {
+            const canvas = canvasRef.current;
+            if(!canvas) return {x:0, y:0};
+            const rect = canvas.getBoundingClientRect();
+            const clientX = (e.touches && e.touches.length > 0) ? e.touches[0].clientX : e.clientX;
+            const clientY = (e.touches && e.touches.length > 0) ? e.touches[0].clientY : e.clientY;
+            
+            return {
+              x: (clientX - rect.left) * (INTERNAL_SIZE / rect.width),
+              y: (clientY - rect.top) * (INTERNAL_SIZE / rect.height)
+            };
+          };
+
+          const handleFloodFill = (e) => {
+            const canvas = canvasRef.current;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            const pos = getPos(e);
+            const startX = Math.floor(pos.x);
+            const startY = Math.floor(pos.y);
+
+            const w = canvas.width;
+            const h = canvas.height;
+            const imageData = ctx.getImageData(0, 0, w, h);
+            const data = imageData.data;
+
+            const getPixelIdx = (x, y) => (y * w + x) * 4;
+            const startIdx = getPixelIdx(startX, startY);
+
+            const startR = data[startIdx];
+            const startG = data[startIdx + 1];
+            const startB = data[startIdx + 2];
+            const startA = data[startIdx + 3];
+
+            let fR = 255, fG = 255, fB = 255;
+            if (brushColor.startsWith('#')) {
+                fR = parseInt(brushColor.substring(1, 3), 16);
+                fG = parseInt(brushColor.substring(3, 5), 16);
+                fB = parseInt(brushColor.substring(5, 7), 16);
+            }
+            const fA = 255;
+
+            if (startR === fR && startG === fG && startB === fB && startA === fA) return;
+
+            const matchStartColor = (idx) => {
+                return data[idx] === startR && data[idx+1] === startG && data[idx+2] === startB && data[idx+3] === startA;
+            };
+
+            const colorPixel = (idx) => {
+                data[idx] = fR;
+                data[idx+1] = fG;
+                data[idx+2] = fB;
+                data[idx+3] = fA;
+            };
+
+            const stack = [[startX, startY]];
+
+            while(stack.length > 0) {
+                const [x, y] = stack.pop();
+                let cy = y;
+                let idx = getPixelIdx(x, cy);
+
+                while (cy >= 0 && matchStartColor(idx)) {
+                    cy--;
+                    idx -= w * 4;
+                }
+                cy++;
+                idx += w * 4;
+
+                let reachLeft = false;
+                let reachRight = false;
+
+                while (cy < h && matchStartColor(idx)) {
+                    colorPixel(idx);
+                    
+                    if (x > 0) {
+                        if (matchStartColor(idx - 4)) {
+                            if (!reachLeft) {
+                                stack.push([x - 1, cy]);
+                                reachLeft = true;
+                            }
+                        } else if (reachLeft) {
+                            reachLeft = false;
+                        }
+                    }
+                    if (x < w - 1) {
+                        if (matchStartColor(idx + 4)) {
+                            if (!reachRight) {
+                                stack.push([x + 1, cy]);
+                                reachRight = true;
+                            }
+                        } else if (reachRight) {
+                            reachRight = false;
+                        }
+                    }
+                    cy++;
+                    idx += w * 4;
+                }
+            }
+            ctx.putImageData(imageData, 0, 0);
+            saveCurrentCanvas();
+          };
+
+          const startStickerInteraction = (e, id, mode) => {
+            if (isPlaying) return;
+            e.stopPropagation();
+            setTool('sticker');
+            setSelectedStickerId(id);
+
+            const clientX = (e.touches && e.touches.length > 0) ? e.touches[0].clientX : e.clientX;
+            const clientY = (e.touches && e.touches.length > 0) ? e.touches[0].clientY : e.clientY;
+
+            const sticker = frames[currentFrameIndex].stickers?.find(s => s.id === id);
+            if (!sticker) return;
+
+            const rect = containerRef.current.getBoundingClientRect();
+            const centerX = rect.left + (rect.width * sticker.x / 100);
+            const centerY = rect.top + (rect.height * sticker.y / 100);
+
+            const startDist = Math.hypot(clientX - centerX, clientY - centerY);
+            const startAngle = Math.atan2(clientY - centerY, clientX - centerX) * (180 / Math.PI);
+
+            const startXPercent = ((clientX - rect.left) / rect.width) * 100;
+            const startYPercent = ((clientY - rect.top) / rect.height) * 100;
+            const offsetX = sticker.x - startXPercent;
+            const offsetY = sticker.y - startYPercent;
+
+            interaction.current = {
+                mode, id, startX: clientX, startY: clientY, startSize: sticker.size || 80,
+                startRot: sticker.rotation || 0, centerX, centerY, startDist, startAngle, offsetX, offsetY
+            };
+          };
+
+          const startCanvasAction = (e) => {
+            if (isPlaying) return;
+
+            if (selectedStickerId) {
+              setSelectedStickerId(null);
+            }
+
+            if (tool === 'sticker') {
+              const rect = containerRef.current.getBoundingClientRect();
+              const clientX = (e.touches && e.touches.length > 0) ? e.touches[0].clientX : e.clientX;
+              const clientY = (e.touches && e.touches.length > 0) ? e.touches[0].clientY : e.clientY;
+              let xPercent = ((clientX - rect.left) / rect.width) * 100;
+              let yPercent = ((clientY - rect.top) / rect.height) * 100;
+              
+              const newSticker = { 
+                id: Date.now(), emoji: activeSticker, x: xPercent, y: yPercent, size: 80, rotation: 0 
+              };
+              
+              setFrames(prev => {
+                const newFrames = [...prev];
+                const stickers = newFrames[currentFrameIndex].stickers || [];
+                newFrames[currentFrameIndex] = { ...newFrames[currentFrameIndex], stickers: [...stickers, newSticker] };
+                return newFrames;
+              });
+              setSelectedStickerId(newSticker.id);
+              return;
+            }
+
+            if (tool === 'bucket') {
+              setHistory(prev => [...prev.slice(-19), canvasRef.current.toDataURL()]);
+              handleFloodFill(e);
+              return;
+            }
+
+            const pos = getPos(e);
+            isDrawing.current = true;
+            startPos.current = pos;
+            const canvas = canvasRef.current;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            
+            drawingSnapshot.current = ctx.getImageData(0, 0, INTERNAL_SIZE, INTERNAL_SIZE);
+            setHistory(prev => [...prev.slice(-19), canvas.toDataURL()]);
+          };
+
+          const draw = (e) => {
+            if (!isDrawing.current || isPlaying || interaction.current.mode || tool === 'sticker' || tool === 'bucket') return;
+            
+            const canvas = canvasRef.current;
+            const ctx = canvas.getContext('2d');
+            const pos = getPos(e);
+
+            if (tool === 'eraser') {
+              ctx.globalCompositeOperation = 'destination-out';
+              ctx.strokeStyle = 'rgba(255,255,255,1)'; 
+            } else {
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.strokeStyle = brushColor;
+              ctx.fillStyle = brushColor;
+            }
+
+            if (tool === 'circle' || tool === 'square') {
+              if (drawingSnapshot.current) ctx.putImageData(drawingSnapshot.current, 0, 0);
+              const dist = Math.sqrt(Math.pow(pos.x - startPos.current.x, 2) + Math.pow(pos.y - startPos.current.y, 2));
+              ctx.lineWidth = 4;
+
+              if (tool === 'circle') {
+                ctx.beginPath();
+                ctx.arc(startPos.current.x, startPos.current.y, dist, 0, 2 * Math.PI);
+                ctx.fill(); ctx.stroke();
+              } else if (tool === 'square') {
+                ctx.fillRect(startPos.current.x, startPos.current.y, pos.x - startPos.current.x, pos.y - startPos.current.y);
+                ctx.strokeRect(startPos.current.x, startPos.current.y, pos.x - startPos.current.x, pos.y - startPos.current.y);
+              }
+            } else {
+              ctx.lineWidth = brushSize;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+
+              ctx.beginPath();
+              ctx.moveTo(startPos.current.x, startPos.current.y);
+              ctx.lineTo(pos.x, pos.y);
+              ctx.stroke();
+              startPos.current = pos;
+            }
+          };
+
+          const handlePointerMove = (e) => {
+            if (interaction.current.mode) {
+              const rect = containerRef.current.getBoundingClientRect();
+              const clientX = (e.touches && e.touches.length > 0) ? e.touches[0].clientX : e.clientX;
+              const clientY = (e.touches && e.touches.length > 0) ? e.touches[0].clientY : e.clientY;
+
+              setFrames(prev => {
+                const newFrames = [...prev];
+                const frame = { ...newFrames[currentFrameIndex] };
+                if (frame.stickers) {
+                   frame.stickers = frame.stickers.map(s => {
+                     if (s.id === interaction.current.id) {
+                       let newS = { ...s };
+                       if (interaction.current.mode === 'move') {
+                         newS.x = ((clientX - rect.left) / rect.width) * 100 + interaction.current.offsetX;
+                         newS.y = ((clientY - rect.top) / rect.height) * 100 + interaction.current.offsetY;
+                       } else if (interaction.current.mode === 'resize') {
+                         const currentDist = Math.hypot(clientX - interaction.current.centerX, clientY - interaction.current.centerY);
+                         const scale = currentDist / Math.max(interaction.current.startDist, 1);
+                         newS.size = Math.max(20, Math.min(500, interaction.current.startSize * scale)); 
+                       } else if (interaction.current.mode === 'rotate') {
+                         const currentAngle = Math.atan2(clientY - interaction.current.centerY, clientX - interaction.current.centerX) * (180 / Math.PI);
+                         newS.rotation = interaction.current.startRot + (currentAngle - interaction.current.startAngle);
+                       }
+                       return newS;
+                     }
+                     return s;
+                   });
+                }
+                newFrames[currentFrameIndex] = frame;
+                return newFrames;
+              });
+            } else {
+              draw(e);
+            }
+          };
+
+          const handlePointerUp = () => {
+            if (interaction.current.mode) {
+              interaction.current.mode = null;
+            } else if (isDrawing.current) {
+              isDrawing.current = false;
+              saveCurrentCanvas();
+            }
+          };
+
+          const deleteSticker = (id) => {
+            if (selectedStickerId === id) setSelectedStickerId(null);
+            setFrames(prev => {
+              const newFrames = [...prev];
+              const frame = { ...newFrames[currentFrameIndex] };
+              if (frame.stickers) frame.stickers = frame.stickers.filter(s => s.id !== id);
+              newFrames[currentFrameIndex] = frame;
+              return newFrames;
+            });
+          };
+
+          const saveCurrentCanvas = () => {
+            const dataUrl = canvasRef.current.toDataURL();
+            setFrames(prev => {
+              const newFrames = [...prev];
+              newFrames[currentFrameIndex] = { ...newFrames[currentFrameIndex], data: dataUrl };
+              return newFrames;
+            });
+          };
+
+          const addFrame = () => {
+            const newFrame = { id: Date.now(), data: null, stickers: [] };
+            const newFrames = [...frames];
+            newFrames.splice(currentFrameIndex + 1, 0, newFrame);
+            setFrames(newFrames);
+            setCurrentFrameIndex(currentFrameIndex + 1);
+            setSelectedStickerId(null);
+          };
+
+          const undo = () => {
+            if (history.length === 0) return;
+            const lastData = history[history.length - 1];
+            setHistory(prev => prev.slice(0, -1));
+            const img = new Image();
+            img.onload = () => {
+              const ctx = canvasRef.current.getContext('2d');
+              ctx.clearRect(0, 0, INTERNAL_SIZE, INTERNAL_SIZE);
+              ctx.drawImage(img, 0, 0);
+              saveCurrentCanvas();
+            };
+            img.src = lastData;
+          };
+
+          const clearCanvas = () => {
+            const canvas = canvasRef.current;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, INTERNAL_SIZE, INTERNAL_SIZE);
+            setHistory(prev => [...prev.slice(-19), canvas.toDataURL()]);
+            setFrames(prev => {
+               const nf = [...prev];
+               nf[currentFrameIndex] = { ...nf[currentFrameIndex], data: null, stickers: [] };
+               return nf;
+            });
+            setSelectedStickerId(null);
+          };
+
+          useEffect(() => {
+            if (isPlaying) {
+              setSelectedStickerId(null); 
+              const play = () => {
+                setCurrentFrameIndex(prev => (prev + 1) % frames.length);
+                playTimeoutRef.current = setTimeout(play, 1000 / fps);
+              };
+              play();
+            } else {
+              clearTimeout(playTimeoutRef.current);
+            }
+            return () => clearTimeout(playTimeoutRef.current);
+          }, [isPlaying, frames.length, fps]);
+
+          if (!isStarted) {
+            return (
+              <div className="flex flex-col items-center justify-center h-screen bg-gradient-to-br from-indigo-500 via-purple-500 to-pink-500 font-['Comic_Sans_MS',_sans-serif] text-white p-4 pixel-grid relative">
+                <div className="absolute inset-0 bg-black/10 z-0 pointer-events-none"></div>
+                <div className="bg-white/20 p-8 md:p-12 rounded-[60px] backdrop-blur-xl shadow-2xl flex flex-col items-center gap-8 border-4 border-white/40 max-w-3xl w-full text-center z-10">
+                  <div className="relative group">
+                    <img 
+                      src={LOGO_URL} 
+                      alt="Logo" 
+                      referrerPolicy="no-referrer"
+                      onError={(e) => { e.target.onerror = null; e.target.src = FALLBACK_LOGO; }}
+                      className="w-32 h-32 md:w-48 md:h-48 object-contain drop-shadow-2xl transition-transform group-hover:rotate-12 duration-500" 
+                    />
+                    <span className="absolute -top-4 -right-4 text-4xl animate-bounce">✨</span>
+                  </div>
+                  <div className="w-full">
+                    <h1 className="text-3xl sm:text-4xl md:text-5xl font-black mb-4 tracking-tighter drop-shadow-md whitespace-nowrap flex items-center justify-center gap-2 md:gap-4">
+                      <span className="text-3xl md:text-5xl animate-pulse">🎞️</span>
+                      SİHİRLİ ÇİZGİ FİLMİM
+                      <span className="text-3xl md:text-5xl animate-pulse">📹</span>
+                    </h1>
+                    <p className="text-lg md:text-xl font-bold text-white/90 leading-tight">
+                      Hayallerindeki dünyayı çizmek için hazır mısın? 🌈
+                    </p>
+                  </div>
+                  <button 
+                    onClick={() => setIsStarted(true)}
+                    className="group flex items-center gap-4 bg-yellow-400 hover:bg-yellow-500 text-yellow-950 px-10 py-5 md:px-14 md:py-7 rounded-full font-black text-2xl md:text-3xl transition-all shadow-[0_10px_0_rgb(202,138,4)] active:shadow-none active:translate-y-2 hover:scale-105"
+                  >
+                    <span className="text-4xl group-hover:animate-pulse">🚀</span> BAŞLA!
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div className="flex flex-col h-screen bg-[#F1F5F9] font-['Comic_Sans_MS',_sans-serif] text-slate-800 overflow-hidden select-none pixel-grid-dark">
+              
+              <header className="h-24 bg-white border-b-2 border-slate-200 flex items-center z-30 shadow-sm shrink-0">
+                <div className="flex flex-col items-center justify-center gap-2 px-4 border-r-2 border-slate-100 h-full w-32 shrink-0">
+                  <img 
+                    src={LOGO_URL} 
+                    alt="Logo" 
+                    referrerPolicy="no-referrer"
+                    onError={(e) => { e.target.onerror = null; e.target.src = FALLBACK_LOGO; }}
+                    className="w-10 h-10 object-contain hover:rotate-6 transition-all cursor-pointer" 
+                    onClick={() => setIsStarted(false)} 
+                  />
+                  <button 
+                    onClick={() => setIsPlaying(!isPlaying)}
+                    className={`w-full py-1.5 rounded-full flex items-center justify-center gap-1 font-black text-[10px] uppercase shadow-md transition-all active:scale-95 ${isPlaying ? 'bg-red-500 text-white' : 'bg-green-500 text-white hover:scale-105'}`}
+                  >
+                    {isPlaying ? '⏸️ DURDUR' : '▶️ OYNAT'}
+                  </button>
+                </div>
+
+                <div className="flex-1 h-full overflow-x-auto flex items-center gap-3 px-4 custom-scrollbar">
+                  <button 
+                    onClick={addFrame}
+                    className="shrink-0 flex flex-col items-center justify-center w-16 h-16 bg-yellow-400 hover:bg-yellow-500 text-yellow-900 rounded-2xl font-black transition-all shadow-md active:translate-y-1 active:shadow-none border-2 border-yellow-500"
+                  >
+                    <span className="text-2xl">➕</span>
+                    <span className="text-[8px] mt-1">YENİ</span>
+                  </button>
+
+                  {frames.map((frame, index) => (
+                    <div 
+                      key={frame.id}
+                      onClick={() => {
+                        if(!isPlaying){ setCurrentFrameIndex(index); setSelectedStickerId(null); }
+                      }}
+                      className={`relative shrink-0 w-16 h-16 rounded-2xl border-4 transition-all cursor-pointer overflow-hidden bg-white ${currentFrameIndex === index ? 'border-indigo-500 scale-110 z-10 shadow-xl' : 'border-slate-200 opacity-70 hover:opacity-100'}`}
+                    >
+                      <div className="absolute top-0.5 left-1 text-[8px] font-black text-slate-800 bg-white/80 px-1 rounded-sm z-20">#{index + 1}</div>
+                      <div className="absolute inset-0 z-0 bg-white"></div>
+                      {frame.data && <img src={frame.data} alt="" className="absolute inset-0 w-full h-full object-contain pointer-events-none z-10" />}
+                      {!isPlaying && currentFrameIndex === index && (
+                        <div className="absolute bottom-0 inset-x-0 bg-indigo-500/90 flex items-center justify-center gap-1 p-0.5 z-30">
+                          <button onClick={(e) => { 
+                            e.stopPropagation(); 
+                            const newFrames = [...frames];
+                            const clonedStickers = frame.stickers ? frame.stickers.map(s => ({...s, id: Date.now() + Math.random()})) : [];
+                            newFrames.splice(index + 1, 0, { ...frame, id: Date.now(), stickers: clonedStickers });
+                            setFrames(newFrames); setCurrentFrameIndex(index + 1); setSelectedStickerId(null);
+                          }} className="p-0.5 text-white hover:scale-125 transition-all text-[10px]">📋</button>
+                          
+                          <button onClick={(e) => { 
+                            e.stopPropagation(); 
+                            if(frames.length > 1) {
+                              const newFrames = frames.filter((_, i) => i !== index);
+                              setFrames(newFrames); setCurrentFrameIndex(Math.max(0, index - 1)); setSelectedStickerId(null);
+                            }
+                          }} className="p-0.5 text-white hover:scale-125 transition-all text-[10px]">🗑️</button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </header>
+
+              <main className="flex-1 flex overflow-hidden bg-slate-100 relative">
+                
+                <aside className="w-20 bg-white border-r-2 border-slate-200 flex flex-col items-center py-4 gap-2 overflow-y-auto z-20 shadow-lg shrink-0 custom-scrollbar">
+                  {[
+                    { id: 'pen', icon: '✏️', label: 'KALEM' },
+                    { id: 'eraser', icon: '🧽', label: 'SİLGİ' },
+                    { id: 'bucket', icon: '🪣', label: 'BOYA' },
+                    { id: 'circle', icon: '⭕', label: 'DAİRE' },
+                    { id: 'square', icon: '⏹️', label: 'KARE' },
+                    { id: 'sticker', icon: '😊', label: 'SÜS' },
+                  ].map(t => (
+                    <button 
+                      key={t.id}
+                      onClick={() => { setTool(t.id); if (t.id !== 'sticker') setSelectedStickerId(null); if (t.id === 'eraser') setBrushColor('#FFFFFF'); }}
+                      className={`w-14 h-14 rounded-2xl flex flex-col items-center justify-center transition-all border ${tool === t.id ? 'bg-indigo-500 text-white border-indigo-600 shadow-xl scale-110' : 'bg-slate-50 text-slate-400 border-transparent hover:bg-slate-100'}`}
+                    >
+                      <span className="text-xl">{t.icon}</span>
+                      <span className="text-[8px] font-black mt-0.5 tracking-tighter uppercase">{t.label}</span>
+                    </button>
+                  ))}
+
+                  <div className="w-10 h-1 bg-slate-100 my-1 rounded-full shrink-0" />
+
+                  {tool === 'sticker' ? (
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-yellow-50 rounded-xl border border-yellow-200 mt-1 shrink-0">
+                      {STICKERS.map(s => (
+                        <button key={s} onClick={() => { setActiveSticker(s); setSelectedStickerId(null); }} className={`text-lg p-0.5 rounded-lg transition-all hover:scale-125 ${activeSticker === s && !selectedStickerId ? 'bg-white shadow-md scale-110' : 'opacity-40'}`}>{s}</button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center gap-1 py-2 bg-slate-50 rounded-xl w-14 border border-slate-100 shadow-inner shrink-0">
+                      <span className="text-[7px] font-black text-indigo-400 tracking-tighter uppercase">BOYUT</span>
+                      <input type="range" min="2" max="100" value={brushSize} onChange={(e) => setBrushSize(parseInt(e.target.value))} className="w-10 h-1 accent-indigo-500 cursor-pointer" />
+                      <div className="bg-slate-700 rounded-full mt-1 border border-white shadow-sm" style={{ width: Math.max(4, Math.min(20, brushSize/5 + 2)), height: Math.max(4, Math.min(20, brushSize/5 + 2)) }} />
+                    </div>
+                  )}
+
+                  <div className="w-8 h-1 bg-slate-100 my-1 rounded-full shrink-0" />
+                  
+                  <div className="grid grid-cols-2 gap-1.5 px-2 mb-4 shrink-0">
+                    {COLORS.map(c => (
+                      <button 
+                        key={c}
+                        onClick={() => { setBrushColor(c); if(tool === 'eraser') setTool('pen'); }}
+                        className={`w-6 h-6 rounded-full border-2 transition-all ${brushColor === c && tool !== 'eraser' ? 'border-indigo-400 scale-125 shadow-lg' : 'border-white shadow-sm'}`}
+                        style={{ backgroundColor: c }}
+                      />
+                    ))}
+                  </div>
+                </aside>
+
+                <section 
+                  className="flex-1 relative p-4 bg-[#E5EBF2] overflow-hidden flex items-center justify-center"
+                  onMouseMove={handlePointerMove} onMouseUp={handlePointerUp} onMouseLeave={handlePointerUp}
+                  onTouchMove={handlePointerMove} onTouchEnd={handlePointerUp}
+                >
+                  <div 
+                    ref={containerRef} onMouseDown={startCanvasAction} onTouchStart={startCanvasAction}
+                    className="relative bg-white shadow-[0_30px_60px_-12px_rgba(0,0,0,0.15)] ring-4 ring-slate-300 overflow-hidden shrink-0 cursor-crosshair"
+                    style={{ width: '100%', height: '100%', maxWidth: 'min(calc(100vw - 14rem), calc(100vh - 10rem))', maxHeight: 'min(calc(100vw - 14rem), calc(100vh - 10rem))', aspectRatio: '1 / 1' }}
+                  >
+                    <div className="absolute inset-0 pointer-events-none z-0 bg-white"></div>
+                    
+                    {!isPlaying && showOnionSkin && currentFrameIndex > 0 && (
+                      <div className="absolute inset-0 z-[5] pointer-events-none opacity-25 grayscale">
+                        {frames[currentFrameIndex - 1]?.data && (
+                          <img src={frames[currentFrameIndex - 1].data} alt="" className="absolute inset-0 w-full h-full" />
+                        )}
+                        {frames[currentFrameIndex - 1]?.stickers?.map(s => (
+                          <div key={`ghost-${s.id}`} style={{ position: 'absolute', left: `${s.x}%`, top: `${s.y}%`, transform: `translate(-50%, -50%) rotate(${s.rotation || 0}deg)`, fontSize: `${s.size}px`, lineHeight: 1 }}>
+                            {s.emoji}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <canvas ref={canvasRef} width={INTERNAL_SIZE} height={INTERNAL_SIZE} className={`absolute inset-0 touch-none z-10 w-full h-full ${isPlaying ? 'opacity-0' : 'opacity-100'}`} />
+
+                    {isPlaying && frames[currentFrameIndex]?.data && (
+                      <img src={frames[currentFrameIndex].data} alt="" className="absolute inset-0 w-full h-full z-10 pointer-events-none" />
+                    )}
+
+                    {frames[currentFrameIndex]?.stickers?.map(s => {
+                      const isSelected = selectedStickerId === s.id && !isPlaying;
+                      return (
+                        <div key={s.id} style={{ position: 'absolute', left: `${s.x}%`, top: `${s.y}%`, transform: `translate(-50%, -50%) rotate(${s.rotation || 0}deg)`, fontSize: `${s.size}px`, zIndex: isSelected ? 30 : 20, lineHeight: 1 }} className="touch-none select-none drop-shadow-md">
+                          <div onMouseDown={(e) => startStickerInteraction(e, s.id, 'move')} onTouchStart={(e) => startStickerInteraction(e, s.id, 'move')} className={`cursor-move transition-transform ${isSelected ? 'scale-105' : 'hover:scale-110'}`}>
+                            {s.emoji}
+                          </div>
+
+                          {isSelected && (
+                            <div className="absolute inset-0 pointer-events-none" style={{ border: '3px dashed #8b5cf6', borderRadius: '12px', padding: '10px', margin: '-10px' }}>
+                              <button onMouseDown={(e) => { e.stopPropagation(); setSelectedStickerId(null); setTool('pen'); }} onTouchStart={(e) => { e.stopPropagation(); setSelectedStickerId(null); setTool('pen'); }} className="absolute -top-4 -left-4 bg-green-500 text-white rounded-full w-8 h-8 flex items-center justify-center shadow-lg text-lg font-bold pointer-events-auto hover:scale-110 hover:bg-green-600 transition-all z-40">✓</button>
+                              <button onMouseDown={(e) => { e.stopPropagation(); deleteSticker(s.id); }} onTouchStart={(e) => { e.stopPropagation(); deleteSticker(s.id); }} className="absolute -top-4 -right-4 bg-red-500 text-white rounded-full w-8 h-8 flex items-center justify-center shadow-lg text-lg font-bold pointer-events-auto hover:scale-110 hover:bg-red-600 transition-all z-40">×</button>
+                              <div className="absolute -top-8 left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-auto z-40">
+                                 <div onMouseDown={(e) => startStickerInteraction(e, s.id, 'rotate')} onTouchStart={(e) => startStickerInteraction(e, s.id, 'rotate')} className="w-8 h-8 bg-blue-500 text-white rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing shadow-lg hover:scale-110 transition-transform font-bold text-lg">↻</div>
+                                 <div className="w-0.5 h-4 bg-blue-500/50" />
+                              </div>
+                              <div onMouseDown={(e) => startStickerInteraction(e, s.id, 'resize')} onTouchStart={(e) => startStickerInteraction(e, s.id, 'resize')} className="absolute -bottom-4 -right-4 w-8 h-8 bg-green-500 text-white rounded-full flex items-center justify-center cursor-nwse-resize shadow-lg hover:scale-110 transition-transform font-bold text-lg pointer-events-auto z-40">⤡</div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <aside className="w-24 bg-white border-l-2 border-slate-200 flex flex-col items-center py-4 gap-4 overflow-y-auto z-20 shadow-[-4px_0_15px_rgba(0,0,0,0.05)] shrink-0 custom-scrollbar">
+                  <div className="flex flex-col gap-2 w-full px-2 shrink-0">
+                    <button onClick={undo} title="Geri Al" className="w-full h-10 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-center text-slate-500 hover:text-indigo-500 hover:bg-white shadow-sm transition-all active:scale-95 gap-1 font-bold text-[10px]">
+                      <span className="text-sm">↩️</span> Geri
+                    </button>
+                    <button onClick={clearCanvas} title="Ekranı Temizle" className="w-full h-10 bg-red-50 border border-red-100 rounded-xl flex items-center justify-center text-red-500 hover:bg-red-500 hover:text-white shadow-sm transition-all active:scale-95 gap-1 font-bold text-[10px]">
+                      <span className="text-sm">🗑️</span> Sil
+                    </button>
+                    <button onClick={() => setShowOnionSkin(!showOnionSkin)} title="Önceki Kare İzi (Transparan)" className={`w-full h-10 border rounded-xl flex items-center justify-center shadow-sm transition-all active:scale-95 gap-1 font-bold text-[9px] ${showOnionSkin ? 'bg-indigo-50 border-indigo-200 text-indigo-600' : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-white hover:text-indigo-500'}`}>
+                      <span className="text-sm">{showOnionSkin ? '👁️' : '🙈'}</span> Sayfa İzi
+                    </button>
+                  </div>
+
+                  <div className="w-full px-2 flex flex-col items-center bg-slate-50 py-2 rounded-xl border border-slate-100 shrink-0">
+                    <span className="text-[9px] font-black text-slate-400 mb-1">HIZ ({fps})</span>
+                    <input type="range" min="1" max="15" value={fps} onChange={(e) => setFps(parseInt(e.target.value))} className="w-16 accent-indigo-500 h-1 cursor-pointer" />
+                  </div>
+                </aside>
+
+              </main>
+            </div>
+          );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
